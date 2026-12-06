@@ -61,7 +61,7 @@ jobs:
             test -f "$RUNNER_TEMP/docs-smoke/index.md"
           fi
           zip "terraform-provider-surrealdb_${V}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "$bin"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zip-${{ matrix.goos }}-${{ matrix.goarch }}
           path: "*.zip"
@@ -96,5 +96,5 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: keep dry-run output
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: dry-run-dist, path: dist }

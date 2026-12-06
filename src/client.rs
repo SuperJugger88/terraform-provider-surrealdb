@@ -224,7 +224,14 @@ impl Client {
         }
 
         let resp = req.send().await.map_err(|e| {
-            let err = Error::new(format!("request to SurrealDB failed: {e}"));
+            // reqwest's Display stops at "error sending request"; the TLS/DNS/socket cause is in `source()`.
+            let mut msg = format!("request to SurrealDB failed: {e}");
+            let mut cause = std::error::Error::source(&e);
+            while let Some(c) = cause {
+                msg.push_str(&format!(": {c}"));
+                cause = c.source();
+            }
+            let err = Error::new(msg);
             if e.is_connect() {
                 Retry::Yes(err)
             } else {
@@ -304,7 +311,7 @@ fn http_error(status: StatusCode, body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
     use std::sync::Arc;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -331,12 +338,16 @@ mod tests {
         let mut ca_params = CertificateParams::new(vec![]).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        // Distinct subjects: with rcgen's identical default DN, Windows takes the leaf for self-signed and rejects its signature.
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "test ca");
         let ca = ca_params.self_signed(&ca_key).unwrap();
         let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&key, &ca, &ca_key)
-            .unwrap();
+        let mut leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
+        leaf.distinguished_name
+            .push(DnType::CommonName, "localhost");
+        let cert = leaf.signed_by(&key, &ca, &ca_key).unwrap();
         let server = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(

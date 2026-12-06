@@ -13,7 +13,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-protoc@v3 # tf-provider's build script needs protoc
         with: { repo-token: "${{ github.token }}" }
       - uses: dtolnay/rust-toolchain@master
@@ -30,13 +30,13 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   actionlint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: raven-actions/actionlint@v2
 
   # Applies examples/ with OpenTofu against a live SurrealDB, and checks ca_cert/extra_headers through a
@@ -48,7 +48,7 @@ jobs:
       matrix:
         surrealdb: [v2, v3, v4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-protoc@v3
         with: { repo-token: "${{ github.token }}" }
       - uses: dtolnay/rust-toolchain@master
@@ -66,7 +66,7 @@ jobs:
   cross:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-protoc@v3
         with: { repo-token: "${{ github.token }}" }
       - uses: dtolnay/rust-toolchain@master
@@ -87,7 +87,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-protoc@v3
         with: { repo-token: "${{ github.token }}" }
       - uses: dtolnay/rust-toolchain@master

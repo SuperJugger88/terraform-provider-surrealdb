@@ -8,6 +8,7 @@ zig = "0.14"
 gitleaks = "latest"
 opentofu = "latest"
 actionlint = "latest"
+shellcheck = "latest"
 
 [tasks.fmt]
 description = "Rust format check"
@@ -51,7 +52,7 @@ run = "rm -rf target/docs-check && cargo run -q -- --docs target/docs-check && d
 
 [tasks.e2e]
 description = "Apply examples/ with OpenTofu against a live SurrealDB (SURREALDB_URL, default http://localhost:8000)"
-run = "bash scripts/e2e.sh"
+run = "cargo test --test e2e -- --ignored --nocapture"
 
 [tasks.cross]
 description = "Cross-build linux (gnu, arm64 + amd64) and windows from any host"

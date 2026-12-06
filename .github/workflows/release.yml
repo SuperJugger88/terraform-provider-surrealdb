@@ -80,10 +80,11 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          v=$(ls dist/terraform-provider-surrealdb_*_linux_amd64.zip | sed -E 's/.*surrealdb_(.*)_linux_amd64.zip/\1/')
-          cp terraform-registry-manifest.json "dist/terraform-provider-surrealdb_${v}_manifest.json"
           cd dist
-          [ "$(ls -1 *.zip | wc -l)" -eq 5 ] || { echo "expected 5 zips"; ls; exit 1; }
+          [ "$(find . -maxdepth 1 -name '*.zip' | wc -l)" -eq 5 ] || { echo "expected 5 zips"; find .; exit 1; }
+          linux=(terraform-provider-surrealdb_*_linux_amd64.zip)
+          v=${linux[0]#terraform-provider-surrealdb_}; v=${v%_linux_amd64.zip}
+          cp ../terraform-registry-manifest.json "terraform-provider-surrealdb_${v}_manifest.json"
           sha256sum -- * > "terraform-provider-surrealdb_${v}_SHA256SUMS"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \

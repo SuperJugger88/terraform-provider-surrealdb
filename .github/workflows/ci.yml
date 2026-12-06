@@ -37,9 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) && ./actionlint
+      - uses: raven-actions/actionlint@v2
 
-  # Applies examples/ with OpenTofu against a live SurrealDB (scripts/e2e.sh).
+  # Applies examples/ with OpenTofu against a live SurrealDB (tests/e2e.rs).
   e2e:
     runs-on: ubuntu-latest
     strategy:
@@ -59,9 +59,7 @@ jobs:
         run: |
           docker run -d --name surreal -p 8000:8000 surrealdb/surrealdb:${{ matrix.surrealdb }} \
             start --user root --pass root memory
-          for _ in $(seq 60); do curl -sf localhost:8000/health && exit 0; sleep 1; done
-          docker logs surreal; exit 1
-      - run: bash scripts/e2e.sh
+      - run: cargo test --locked --test e2e -- --ignored --nocapture
 
   # Linux arm64 and Windows must keep building; releases use the same commands.
   cross:

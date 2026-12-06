@@ -81,7 +81,7 @@ Add `GPG_PRIVATE_KEY` (contents of `private.asc`) and `GPG_PASSPHRASE` as reposi
 ```sh
 mise run check   # fmt + clippy + tests (TLS/ca_cert, extra_headers, retries run against a local fake server)
 mise run ci      # + deny, docs check, gitleaks, actionlint
-mise run e2e     # apply examples/ against a live SurrealDB (SURREALDB_URL, root/root): idempotency, drift, import, destroy
+mise run e2e     # tests/e2e.rs: apply examples/ against a live SurrealDB (SURREALDB_URL, root/root): idempotency, drift, import, destroy
 mise run cross   # linux amd64/arm64 + windows via zig
 cargo build      # point a ~/.tofurc dev_overrides at target/debug
 ```

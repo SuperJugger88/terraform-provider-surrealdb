@@ -86,8 +86,9 @@ jobs:
           cp ../terraform-registry-manifest.json "terraform-provider-surrealdb_${v}_manifest.json"
           sha256sum -- * > "terraform-provider-surrealdb_${v}_SHA256SUMS"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
-            --detach-sign "terraform-provider-surrealdb_${v}_SHA256SUMS"
+          printf '%s\n' "$GPG_PASSPHRASE" |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+              --detach-sign "terraform-provider-surrealdb_${v}_SHA256SUMS"
           gpg --verify "terraform-provider-surrealdb_${v}_SHA256SUMS.sig" "terraform-provider-surrealdb_${v}_SHA256SUMS"
           sha256sum --check "terraform-provider-surrealdb_${v}_SHA256SUMS"
       - name: publish

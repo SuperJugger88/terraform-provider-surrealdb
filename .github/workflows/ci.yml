@@ -11,3 +11,18 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: docs are up to date
+        run: cargo run -q -- --docs docs && git diff --exit-code -- docs
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
+      - uses: mlugg/setup-zig@v2
+        with: { version: 0.14.1 }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-zigbuild }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu
+      - run: cargo zigbuild --release --locked --target x86_64-pc-windows-gnu

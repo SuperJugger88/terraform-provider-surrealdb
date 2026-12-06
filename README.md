@@ -49,15 +49,32 @@ Not supported: SigV4-signed endpoints (API Gateway / Lambda URL with `AWS_IAM`);
 
 ```hcl
 terraform {
-  required_providers { surrealdb = { source = "<github-org>/surrealdb" } }
+  required_providers { surrealdb = { source = "SuperJugger88/surrealdb" } }
 }
 ```
 
 Release: push a `vX.Y.Z` tag; `.github/workflows/release.yml` builds 5 platforms, signs `SHA256SUMS` with GPG and attaches the registry layout. Then submit the repo (`terraform-provider-surrealdb`) and the GPG public key at the OpenTofu registry.
 
+## Docs
+
+`docs/` is generated: `mise run docs` (`terraform-provider-surrealdb --docs docs`) renders the provider/resource pages from the schema and `examples/`. `docs/guides/` is hand-written. CI fails when `docs/` is stale.
+
+## GPG key for releases
+
+```sh
+gpg --full-generate-key                      # RSA 4096, no expiry, your GitHub e-mail
+gpg --list-secret-keys --keyid-format long   # note the key id after rsa4096/
+gpg --armor --export-secret-keys <KEYID> > private.asc   # -> GitHub secret GPG_PRIVATE_KEY
+gpg --armor --export <KEYID>             > public.asc    # -> OpenTofu registry signing key
+```
+
+Add `GPG_PRIVATE_KEY` (contents of `private.asc`) and `GPG_PASSPHRASE` as repository secrets, then delete `private.asc`.
+
 ## Develop
 
 ```sh
-cargo test && cargo clippy --all-targets -- -D warnings
-cargo build   # point a ~/.tofurc dev_overrides at target/debug
+mise run check   # fmt + clippy + tests (TLS/ca_cert, extra_headers, retries run against a local fake server)
+mise run ci      # + deny, docs check, gitleaks, actionlint
+mise run cross   # linux amd64/arm64 + windows via zig
+cargo build      # point a ~/.tofurc dev_overrides at target/debug
 ```

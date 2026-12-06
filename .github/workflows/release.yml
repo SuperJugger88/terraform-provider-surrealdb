@@ -11,25 +11,30 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-14,         target: aarch64-apple-darwin,      goos: darwin,  goarch: arm64 }
-          - { os: macos-13,         target: x86_64-apple-darwin,       goos: darwin,  goarch: amd64 }
-          - { os: ubuntu-latest,    target: x86_64-unknown-linux-gnu,  goos: linux,   goarch: amd64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, goos: linux,   goarch: arm64 }
-          - { os: windows-latest,   target: x86_64-pc-windows-msvc,    goos: windows, goarch: amd64 }
-    runs-on: ${{ matrix.os }}
+          - { runner: macos-14,      target: aarch64-apple-darwin,      goos: darwin,  goarch: arm64, zig: false }
+          - { runner: macos-14,      target: x86_64-apple-darwin,       goos: darwin,  goarch: amd64, zig: false }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu,  goos: linux,   goarch: amd64, zig: true }
+          - { runner: ubuntu-latest, target: aarch64-unknown-linux-gnu, goos: linux,   goarch: arm64, zig: true }
+          - { runner: ubuntu-latest, target: x86_64-pc-windows-gnu,     goos: windows, goarch: amd64, zig: true }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - if: matrix.zig
+        uses: mlugg/setup-zig@v2
+        with: { version: 0.14.1 }
+      - if: matrix.zig
+        uses: taiki-e/install-action@v2
+        with: { tool: cargo-zigbuild }
+      - run: cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }}
       - name: package
-        shell: bash
         run: |
           v=${GITHUB_REF_NAME#v}
           ext=""; [ "${{ matrix.goos }}" = windows ] && ext=".exe"
-          mkdir out
-          cp "target/${{ matrix.target }}/release/terraform-provider-surrealdb$ext" "out/terraform-provider-surrealdb_v$v$ext"
-          (cd out && 7z a -tzip "../terraform-provider-surrealdb_${v}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "terraform-provider-surrealdb_v$v$ext")
+          bin="terraform-provider-surrealdb_v$v$ext"
+          cp "target/${{ matrix.target }}/release/terraform-provider-surrealdb$ext" "$bin"
+          zip "terraform-provider-surrealdb_${v}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "$bin"
       - uses: actions/upload-artifact@v4
         with:
           name: zip-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -49,7 +54,7 @@ jobs:
           v=${GITHUB_REF_NAME#v}
           cp terraform-registry-manifest.json "dist/terraform-provider-surrealdb_${v}_manifest.json"
           cd dist
-          sha256sum * > "terraform-provider-surrealdb_${v}_SHA256SUMS"
+          sha256sum -- * > "terraform-provider-surrealdb_${v}_SHA256SUMS"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
             --detach-sign "terraform-provider-surrealdb_${v}_SHA256SUMS"

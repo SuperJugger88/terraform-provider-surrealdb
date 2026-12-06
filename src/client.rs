@@ -307,9 +307,15 @@ mod tests {
         server: Arc<rustls::ServerConfig>,
     }
 
+    /// reqwest built with `rustls-no-provider` panics without a process-wide provider.
+    /// nextest runs each test in its own process, so every test must call this.
     #[allow(deprecated)] // the PQ-enabled provider needs aws-lc-rs
-    fn pki() -> Pki {
+    fn crypto() {
         let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    fn pki() -> Pki {
+        crypto();
         let ca_key = KeyPair::generate().unwrap();
         let mut ca_params = CertificateParams::new(vec![]).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -327,7 +333,10 @@ mod tests {
                 rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
             )
             .unwrap();
-        Pki { ca_pem: ca.pem(), server: Arc::new(server) }
+        Pki {
+            ca_pem: ca.pem(),
+            server: Arc::new(server),
+        }
     }
 
     /// One-shot-per-response fake SurrealDB. Replies with `statuses` in order
@@ -342,7 +351,9 @@ mod tests {
         tokio::spawn(async move {
             let acceptor = tls.map(TlsAcceptor::from);
             for i in 0.. {
-                let Ok((tcp, _)) = listener.accept().await else { return };
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
                 let status = statuses[i.min(statuses.len() - 1)];
                 let tx = tx.clone();
                 let acceptor = acceptor.clone();
@@ -380,7 +391,11 @@ mod tests {
         let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
         let len = head
             .lines()
-            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            })
             .unwrap_or(0);
         while buf.len() < head_end + len {
             match s.read(&mut chunk).await {
@@ -389,14 +404,25 @@ mod tests {
             }
         }
         let _ = tx.send(head.to_ascii_lowercase());
-        let body = if status == 200 { r#"[{"status":"OK","result":1}]"# } else { "upstream unavailable" };
+        let body = if status == 200 {
+            r#"[{"status":"OK","result":1}]"#
+        } else {
+            "upstream unavailable"
+        };
         let _ = s
-            .write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
             .await;
         let _ = s.shutdown().await;
     }
 
     fn cfg(endpoint: String) -> Config {
+        crypto();
         Config {
             endpoint,
             username: "root".into(),
@@ -412,11 +438,19 @@ mod tests {
         let (addr, mut rx) = serve(Some(pki.server.clone()), vec![200]).await;
         let mut c = cfg(format!("https://{addr}"));
         c.ca_cert = pki.ca_pem;
-        c.extra_headers.insert("X-Serverless-Authorization".into(), "Bearer abc".into());
-        let res = Client::new(c).unwrap().query(None, None, "RETURN 1;").await.unwrap();
+        c.extra_headers
+            .insert("X-Serverless-Authorization".into(), "Bearer abc".into());
+        let res = Client::new(c)
+            .unwrap()
+            .query(None, None, "RETURN 1;")
+            .await
+            .unwrap();
         assert_eq!(res, vec![Value::from(1)]);
         let head = rx.recv().await.unwrap();
-        assert!(head.contains("x-serverless-authorization: bearer abc"), "{head}");
+        assert!(
+            head.contains("x-serverless-authorization: bearer abc"),
+            "{head}"
+        );
         assert!(head.contains("authorization: basic "), "{head}");
     }
 
@@ -433,7 +467,11 @@ mod tests {
 
         let mut c = cfg(format!("https://{addr}"));
         c.insecure_skip_verify = true;
-        Client::new(c).unwrap().query(None, None, "RETURN 1;").await.unwrap();
+        Client::new(c)
+            .unwrap()
+            .query(None, None, "RETURN 1;")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -441,7 +479,11 @@ mod tests {
         let (addr, mut rx) = serve(None, vec![503, 502, 200]).await;
         let mut c = cfg(format!("http://{addr}"));
         c.retries = 3;
-        Client::new(c).unwrap().query(None, None, "RETURN 1;").await.unwrap();
+        Client::new(c)
+            .unwrap()
+            .query(None, None, "RETURN 1;")
+            .await
+            .unwrap();
         let mut seen = 0;
         while rx.try_recv().is_ok() {
             seen += 1;
@@ -454,7 +496,11 @@ mod tests {
         let (addr, mut rx) = serve(None, vec![503]).await;
         let mut c = cfg(format!("http://{addr}"));
         c.retries = 1;
-        let err = Client::new(c).unwrap().query(None, None, "RETURN 1;").await.unwrap_err();
+        let err = Client::new(c)
+            .unwrap()
+            .query(None, None, "RETURN 1;")
+            .await
+            .unwrap_err();
         assert!(err.message.contains("503"), "{err}");
         let mut seen = 0;
         while rx.try_recv().is_ok() {

@@ -12,8 +12,10 @@ Manages a global parameter (`DEFINE PARAM`).
 
 ```terraform
 resource "surrealdb_param" "page_size" {
-  name  = "page_size"
-  value = "50"
+  namespace = surrealdb_namespace.app.name
+  database  = surrealdb_database.main.name
+  name      = "page_size"
+  value     = "50"
 }
 ```
 

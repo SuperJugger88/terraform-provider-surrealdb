@@ -37,4 +37,7 @@ provider "surrealdb" {
 - `token` (String, Sensitive) Bearer token; takes precedence over username/password. Env: SURREALDB_TOKEN.
 - `username` (String) Env: SURREALDB_USERNAME.
 
-See the guides for [GCP and AWS](guides/gcp-aws.md) connectivity.
+## Notes
+
+- Resources that rely on the provider `namespace`/`database` defaults have no dependency on the `surrealdb_namespace`/`surrealdb_database` resources (SurrealDB creates both implicitly on first use). Reference them explicitly (`namespace = surrealdb_namespace.app.name`) or use `depends_on`.
+- See the guides for [GCP and AWS](guides/gcp-aws.md) connectivity.

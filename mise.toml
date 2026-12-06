@@ -1,0 +1,65 @@
+[tools]
+rust = { version = "1.100", targets = "x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
+"cargo:cargo-nextest" = "latest"
+"cargo:cargo-deny" = "latest"
+"cargo:cargo-audit" = "latest"
+"cargo:cargo-zigbuild" = "latest"
+zig = "0.14"
+gitleaks = "latest"
+actionlint = "latest"
+
+[tasks.fmt]
+description = "Rust format check"
+run = "cargo fmt --all -- --check"
+
+[tasks.fmt-fix]
+description = "Apply rustfmt"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Clippy (deny warnings)"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[tasks.test]
+description = "Tests via nextest (TLS, headers and retry tests included)"
+run = "cargo nextest run"
+
+[tasks.deny]
+description = "cargo-deny"
+run = "cargo deny check"
+
+[tasks.audit]
+description = "cargo-audit"
+run = "cargo audit"
+
+[tasks.secrets]
+description = "gitleaks"
+run = "gitleaks detect --source . --verbose --redact"
+
+[tasks.actionlint]
+description = "Lint GitHub Actions"
+run = "actionlint"
+
+[tasks.docs]
+description = "Regenerate docs/ from the provider schema and examples/"
+run = "cargo run -q -- --docs docs"
+
+[tasks.docs-check]
+description = "Fail when generated docs/ differ from a fresh render (guides/ is hand-written)"
+run = "rm -rf target/docs-check && cargo run -q -- --docs target/docs-check && diff -r -x guides target/docs-check docs"
+
+[tasks.cross]
+description = "Cross-build linux (gnu, arm64 + amd64) and windows from any host"
+run = [
+  "cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu",
+  "cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu",
+  "cargo zigbuild --release --locked --target x86_64-pc-windows-gnu",
+]
+
+[tasks.ci]
+description = "Full local CI gate"
+depends = ["fmt", "lint", "test", "deny", "docs-check", "secrets", "actionlint"]
+
+[tasks.check]
+description = "Fast loop"
+run = "cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo nextest run"

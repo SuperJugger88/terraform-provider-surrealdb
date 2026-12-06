@@ -12,9 +12,11 @@ Runs arbitrary SurrealQL. `up` runs on create, `down` (optional) on destroy. Any
 
 ```terraform
 resource "surrealdb_query" "seed" {
-  up       = "CREATE settings:default SET theme = 'dark';"
-  down     = "DELETE settings:default;"
-  triggers = { version = "1" }
+  namespace = surrealdb_namespace.app.name
+  database  = surrealdb_database.main.name
+  up        = "CREATE settings:default SET theme = 'dark';"
+  down      = "DELETE settings:default;"
+  triggers  = { version = "1" }
 }
 ```
 

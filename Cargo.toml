@@ -2,6 +2,9 @@
 name = "terraform-provider-surrealdb"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "OpenTofu/Terraform provider for SurrealDB"
+repository = "https://github.com/SuperJugger88/terraform-provider-surrealdb"
 
 [dependencies]
 anyhow = "1.0.105"

@@ -224,7 +224,14 @@ impl Client {
         }
 
         let resp = req.send().await.map_err(|e| {
-            let err = Error::new(format!("request to SurrealDB failed: {e}"));
+            // reqwest's Display stops at "error sending request"; the TLS/DNS/socket cause is in `source()`.
+            let mut msg = format!("request to SurrealDB failed: {e}");
+            let mut cause = std::error::Error::source(&e);
+            while let Some(c) = cause {
+                msg.push_str(&format!(": {c}"));
+                cause = c.source();
+            }
+            let err = Error::new(msg);
             if e.is_connect() {
                 Retry::Yes(err)
             } else {

@@ -80,7 +80,7 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           cd dist
-          [ "$(find . -maxdepth 1 -name '*.zip' | wc -l)" -eq 5 ] || { echo "expected 5 zips"; find .; exit 1; }
+          [ "$(find . -maxdepth 1 -name '*.zip' | wc -l)" -eq 4 ] || { echo "expected 4 zips"; find .; exit 1; }
           linux=(terraform-provider-surrealdb_*_linux_amd64.zip)
           v=${linux[0]#terraform-provider-surrealdb_}; v=${v%_linux_amd64.zip}
           cp ../terraform-registry-manifest.json "terraform-provider-surrealdb_${v}_manifest.json"

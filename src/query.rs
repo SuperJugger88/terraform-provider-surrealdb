@@ -28,13 +28,14 @@ fn attr(ty: AttributeType, c: AttributeConstraint, doc: &str) -> Attribute {
 const NS_DOC: &str = "Namespace to run in. Defaults to the provider `namespace`; unset and no default means no `USE`.";
 const DB_DOC: &str = "Database to run in. Defaults to the provider `database`.";
 
-async fn run(
+/// Runs `sql` and returns one JSON result per statement.
+async fn exec(
     shared: &Shared,
     ns: Option<&str>,
     db: Option<&str>,
     sql: &str,
     diags: &mut Diagnostics,
-) -> Option<String> {
+) -> Option<Vec<serde_json::Value>> {
     let client = match shared.client() {
         Ok(c) => c,
         Err(e) => {
@@ -46,18 +47,29 @@ async fn run(
     // `USE DB` without a namespace is invalid; drop a lone database.
     let db = if ns.is_some() { db } else { None };
     match client.query(ns.as_deref(), db.as_deref(), sql).await {
-        Ok(results) => match serde_json::to_string(&results) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                diags.root_error("Cannot encode query result", e.to_string());
-                None
-            }
-        },
+        Ok(results) => Some(results),
         Err(e) => {
             diags.root_error("Query failed", e.to_string());
             None
         }
     }
+}
+
+fn encode(results: &impl Serialize, diags: &mut Diagnostics) -> Option<String> {
+    serde_json::to_string(results)
+        .map_err(|e| diags.root_error("Cannot encode query result", e.to_string()))
+        .ok()
+}
+
+async fn run(
+    shared: &Shared,
+    ns: Option<&str>,
+    db: Option<&str>,
+    sql: &str,
+    diags: &mut Diagnostics,
+) -> Option<String> {
+    let results = exec(shared, ns, db, sql, diags).await?;
+    encode(&results, diags)
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -305,6 +317,122 @@ impl DataSource for QueryDataSource {
             .map_or(0, |d| d.as_nanos());
         st.id = Value::Value(format!("{nanos:x}"));
         st.result = Value::Value(result);
+        Some(st)
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct InfoState {
+    id: Value<String>,
+    level: Value<String>,
+    namespace: Value<String>,
+    database: Value<String>,
+    table: Value<String>,
+    result: Value<String>,
+}
+
+pub struct InfoDataSource {
+    shared: Shared,
+}
+
+impl InfoDataSource {
+    pub fn new(shared: Shared) -> Self {
+        Self { shared }
+    }
+}
+
+#[async_trait]
+impl DataSource for InfoDataSource {
+    type State<'a> = InfoState;
+    type ProviderMetaState<'a> = ValueEmpty;
+
+    fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
+        use AttributeConstraint::*;
+        use AttributeType::*;
+        Some(Schema {
+            version: 1,
+            block: Block {
+                version: 1,
+                description: Description::plain(
+                    "Reads `INFO FOR ROOT|NS|DB|TABLE`: the definitions that exist on the server.",
+                ),
+                attributes: map! {
+                    "id" => attr(String, Computed, "Identifier of this read."),
+                    "level" => attr(String, Required, "`root`, `namespace`, `database` or `table`."),
+                    "namespace" => attr(String, Optional, "Namespace (levels `namespace`, `database`, `table`). Defaults to the provider `namespace`."),
+                    "database" => attr(String, Optional, "Database (levels `database`, `table`). Defaults to the provider `database`."),
+                    "table" => attr(String, Optional, "Table; required for level `table`."),
+                    "result" => attr(String, Computed, "JSON object returned by `INFO FOR ...`; use `jsondecode`."),
+                },
+                ..Default::default()
+            },
+        })
+    }
+
+    async fn read<'a>(
+        &self,
+        diags: &mut Diagnostics,
+        config: Self::State<'a>,
+        _meta: Self::ProviderMetaState<'a>,
+    ) -> Option<Self::State<'a>> {
+        let mut st = config;
+        let level = st
+            .level
+            .as_ref_option()
+            .map(String::as_str)
+            .unwrap_or_default();
+        let table = st.table.as_ref_option().map(String::as_str);
+        let (sql, use_ns, use_db) = match (level, table) {
+            ("root", _) => ("INFO FOR ROOT".to_owned(), false, false),
+            ("namespace", _) => ("INFO FOR NS".to_owned(), true, false),
+            ("database", _) => ("INFO FOR DB".to_owned(), true, true),
+            ("table", Some(t)) => (
+                format!("INFO FOR TABLE {}", crate::sql::ident(t)),
+                true,
+                true,
+            ),
+            ("table", None) => {
+                diags.error(
+                    "Missing table",
+                    "`table` is required for level `table`",
+                    AttributePath::new("table"),
+                );
+                return None;
+            }
+            (other, _) => {
+                diags.error(
+                    "Invalid level",
+                    format!("must be `root`, `namespace`, `database` or `table`, got `{other}`"),
+                    AttributePath::new("level"),
+                );
+                return None;
+            }
+        };
+        // `session` fills provider defaults, which a level must not pick up when it does not use them.
+        let (ns, db) = if use_ns {
+            let (n, d) = self.shared.session(
+                st.namespace.as_ref_option().map(String::as_str),
+                st.database.as_ref_option().map(String::as_str),
+            );
+            (n, d.filter(|_| use_db))
+        } else {
+            (None, None)
+        };
+        if (use_ns && ns.is_none()) || (use_db && db.is_none()) {
+            diags.root_error(
+                "Missing scope",
+                "set `namespace`/`database` on the data source or on the provider",
+            );
+            return None;
+        }
+        let results = exec(&self.shared, ns.as_deref(), db.as_deref(), &sql, diags).await?;
+        let info = results.into_iter().next().unwrap_or_default();
+        st.result = Value::Value(encode(&info, diags)?);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        st.id = Value::Value(format!("{nanos:x}"));
         Some(st)
     }
 }

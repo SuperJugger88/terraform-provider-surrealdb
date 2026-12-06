@@ -189,7 +189,7 @@ impl Client {
 
         let mut attempt = 0u32;
         loop {
-            match self.send(&body).await {
+            match self.send(&body, skip).await {
                 Err(Retry::Yes(_)) if attempt < self.retries => {
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(500u64 << attempt.min(4))).await;
@@ -203,7 +203,8 @@ impl Client {
         }
     }
 
-    async fn send(&self, body: &str) -> Result<Vec<Value>, Retry> {
+    /// `skip` is the number of leading `USE` statements in `body`.
+    async fn send(&self, body: &str, skip: usize) -> Result<Vec<Value>, Retry> {
         let mut req = self
             .http
             .post(format!("{}/sql", self.base))
@@ -223,7 +224,14 @@ impl Client {
         }
 
         let resp = req.send().await.map_err(|e| {
-            let err = Error::new(format!("request to SurrealDB failed: {e}"));
+            // reqwest's Display stops at "error sending request"; the TLS/DNS/socket cause is in `source()`.
+            let mut msg = format!("request to SurrealDB failed: {e}");
+            let mut cause = std::error::Error::source(&e);
+            while let Some(c) = cause {
+                msg.push_str(&format!(": {c}"));
+                cause = c.source();
+            }
+            let err = Error::new(msg);
             if e.is_connect() {
                 Retry::Yes(err)
             } else {
@@ -251,6 +259,7 @@ impl Client {
                 });
             }
         };
+        let single_statement = stmts.len() == skip + 1;
         let mut out = Vec::with_capacity(stmts.len());
         for s in stmts {
             if s.status != "OK" {
@@ -258,10 +267,19 @@ impl Client {
                     Value::String(m) => m,
                     other => other.to_string(),
                 };
-                return Err(Retry::No(Error {
+                // Concurrent DEFINEs on one table can fail to commit; the server marks those as
+                // retryable. Only a lone statement is re-sent, so no other statement runs twice.
+                let conflict =
+                    single_statement && message.contains("This transaction can be retried");
+                let err = Error {
                     kind: s.kind.unwrap_or_default(),
                     message,
-                }));
+                };
+                return Err(if conflict {
+                    Retry::Yes(err)
+                } else {
+                    Retry::No(err)
+                });
             }
             out.push(s.result);
         }
@@ -293,7 +311,9 @@ fn http_error(status: StatusCode, body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    };
     use std::sync::Arc;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -320,11 +340,17 @@ mod tests {
         let mut ca_params = CertificateParams::new(vec![]).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        // Distinct subjects: with rcgen's identical default DN, Windows takes the leaf for self-signed and rejects its signature.
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "test ca");
         let ca = ca_params.self_signed(&ca_key).unwrap();
         let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&key, &ca, &ca_key)
+        let mut leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
+        leaf.distinguished_name
+            .push(DnType::CommonName, "localhost");
+        let cert = leaf
+            .signed_by(&key, &Issuer::new(ca_params, ca_key))
             .unwrap();
         let server = rustls::ServerConfig::builder()
             .with_no_client_auth()
@@ -404,10 +430,18 @@ mod tests {
             }
         }
         let _ = tx.send(head.to_ascii_lowercase());
-        let body = if status == 200 {
-            r#"[{"status":"OK","result":1}]"#
-        } else {
-            "upstream unavailable"
+        // 1200 / 1201: HTTP 200 whose last statement failed with a retryable conflict (one / two statements).
+        let (status, body) = match status {
+            200 => (200, r#"[{"status":"OK","result":1}]"#),
+            1200 => (
+                200,
+                r#"[{"status":"ERR","kind":"Internal","result":"Failed to commit transaction due to a read or write conflict. This transaction can be retried"}]"#,
+            ),
+            1201 => (
+                200,
+                r#"[{"status":"OK","result":null},{"status":"ERR","kind":"Internal","result":"Failed to commit transaction due to a read or write conflict. This transaction can be retried"}]"#,
+            ),
+            other => (other, "upstream unavailable"),
         };
         let _ = s
             .write_all(
@@ -489,6 +523,42 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 3);
+    }
+
+    #[tokio::test]
+    async fn commit_conflicts_are_retried() {
+        let (addr, mut rx) = serve(None, vec![1200, 200]).await;
+        let mut c = cfg(format!("http://{addr}"));
+        c.retries = 3;
+        Client::new(c)
+            .unwrap()
+            .query(None, None, "DEFINE TABLE t;")
+            .await
+            .unwrap();
+        let mut seen = 0;
+        while rx.try_recv().is_ok() {
+            seen += 1;
+        }
+        assert_eq!(seen, 2);
+    }
+
+    #[tokio::test]
+    async fn commit_conflicts_are_not_retried_for_multi_statement_queries() {
+        // Re-sending would run the first statement a second time.
+        let (addr, mut rx) = serve(None, vec![1201, 200]).await;
+        let mut c = cfg(format!("http://{addr}"));
+        c.retries = 3;
+        let err = Client::new(c)
+            .unwrap()
+            .query(None, None, "CREATE a; CREATE b;")
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("can be retried"), "{err}");
+        let mut seen = 0;
+        while rx.try_recv().is_ok() {
+            seen += 1;
+        }
+        assert_eq!(seen, 1);
     }
 
     #[tokio::test]

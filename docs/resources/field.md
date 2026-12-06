@@ -1,12 +1,12 @@
 ---
 page_title: "surrealdb_field"
 description: |-
-  Manages a field (`DEFINE FIELD`).
+  Manages a field (`DEFINE FIELD`). On SurrealDB 4, changing a field of a SCHEMAFULL table that already has rows is rejected unless the new definition accepts every previous value; for such migrations (`MIGRATE EXISTING ROWS`) use `surrealdb_query`.
 ---
 
 # surrealdb_field
 
-Manages a field (`DEFINE FIELD`).
+Manages a field (`DEFINE FIELD`). On SurrealDB 4, changing a field of a SCHEMAFULL table that already has rows is rejected unless the new definition accepts every previous value; for such migrations (`MIGRATE EXISTING ROWS`) use `surrealdb_query`.
 
 ## Example Usage
 
@@ -15,7 +15,7 @@ resource "surrealdb_field" "email" {
   table  = surrealdb_table.user.name
   name   = "email"
   type   = "string"
-  assert = "string::is_email($value)"
+  assert = "string::len($value) > 3" # string::is_email on 3.x+, string::is::email on 2.x
 }
 ```
 

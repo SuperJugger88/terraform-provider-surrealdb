@@ -13,8 +13,8 @@ Runs a SurrealQL query on every read and exposes the results.
 ```terraform
 data "surrealdb_query" "count" {
   query = "SELECT count() FROM user GROUP ALL;"
-  # Without depends_on the query runs at plan time, before the table exists.
-  depends_on = [surrealdb_table.user]
+  # Without depends_on the query runs at plan time, before the table and its records exist.
+  depends_on = [surrealdb_record.admin]
 }
 
 output "user_count" {

@@ -34,6 +34,11 @@ fn resource_example(name: &str) -> &'static str {
         "user" => example!("user"),
         "access" => example!("access"),
         "query" => example!("query"),
+        "sequence" => example!("sequence"),
+        "api" => example!("api"),
+        "bucket" => example!("bucket"),
+        "config" => example!("config"),
+        "record" => example!("record"),
         _ => "",
     }
 }
@@ -173,7 +178,10 @@ pub fn generate(dir: &Path) -> Result<()> {
             &format!("surrealdb_{name} (Data Source)"),
             &s.block.description.content,
             &s,
-            include_str!("../examples/data-sources/query.tf"),
+            match name.as_str() {
+                "info" => include_str!("../examples/data-sources/info.tf"),
+                _ => include_str!("../examples/data-sources/query.tf"),
+            },
         );
         write(dir, &format!("data-sources/{name}.md"), body)?;
     }

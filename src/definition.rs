@@ -109,6 +109,10 @@ impl DefResource {
             .query(ns, db, &format!("{info};"))
             .await
             .map_err(|e| e.to_string())?;
+        if self.kind == Kind::Record {
+            // `SELECT` returns the record itself; its JSON text is the definition.
+            return Ok(res.first().and_then(|v| v.get(0)).map(Json::to_string));
+        }
         Ok(res
             .first()
             .and_then(|v| v.get(section))

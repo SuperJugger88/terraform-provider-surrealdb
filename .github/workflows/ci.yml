@@ -1,24 +1,76 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "clippy, rustfmt" }
+      - uses: actions/checkout@v7
+      - uses: arduino/setup-protoc@v3 # tf-provider's build script needs protoc
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-nextest }
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo nextest run --locked
       - name: docs are up to date
-        run: cargo run -q -- --docs docs && git diff --exit-code -- docs
+        run: cargo run -q --locked -- --docs docs && git diff --exit-code -- docs
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: raven-actions/actionlint@v2
+
+  # Applies examples/ with OpenTofu against a live SurrealDB, and checks ca_cert/extra_headers through a
+  # Caddy TLS proxy (tests/e2e.rs).
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        surrealdb: [v2, v3, v4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100" }
+      - uses: Swatinem/rust-cache@v2
+      - uses: opentofu/setup-opentofu@v2
+        with: { tofu_wrapper: false }
+      - name: start SurrealDB ${{ matrix.surrealdb }}
+        run: |
+          docker run -d --name surreal -p 8000:8000 surrealdb/surrealdb:${{ matrix.surrealdb }} \
+            start --user root --pass root memory
+      - run: cargo test --locked --test e2e -- --ignored --nocapture
+
+  # Linux arm64 and Windows must keep building; releases use the same commands.
   cross:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
+      - uses: actions/checkout@v7
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100", targets: "aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
       - uses: mlugg/setup-zig@v2
         with: { version: 0.14.1 }
       - uses: taiki-e/install-action@v2
@@ -26,3 +78,54 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu
       - run: cargo zigbuild --release --locked --target x86_64-pc-windows-gnu
+
+  # The Windows build is compiled and run natively: unit tests, then OpenTofu loads the .exe over the
+  # plugin protocol and lets it validate a config (no SurrealDB needed for that).
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100" }
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-nextest }
+      - uses: opentofu/setup-opentofu@v2
+        with: { tofu_wrapper: false }
+      - run: cargo nextest run --locked
+      - run: cargo build --locked
+      - name: OpenTofu validates a config through the .exe
+        run: |
+          dir=$(cygpath -m "$PWD/target/debug")
+          mkdir work && cd work
+          cat > tofurc <<EOF
+          provider_installation {
+            dev_overrides { "SuperJugger88/surrealdb" = "$dir" }
+            direct {}
+          }
+          EOF
+          cat > main.tf <<'EOF'
+          terraform {
+            required_providers { surrealdb = { source = "SuperJugger88/surrealdb" } }
+          }
+          provider "surrealdb" { endpoint = "http://localhost:8000" }
+          resource "surrealdb_index" "bad" {
+            namespace = "n"
+            database  = "d"
+            table     = "t"
+            name      = "i"
+            fields    = ["a"]
+            unique    = true
+            options   = "HNSW DIMENSION 3"
+          }
+          EOF
+          export TF_CLI_CONFIG_FILE="$PWD/tofurc"
+          # the provider's own validation must reject this (proves the .exe ran and answered)
+          if tofu validate -no-color > out.log 2>&1; then cat out.log; exit 1; fi
+          cat out.log
+          grep -q "cannot be combined with" out.log

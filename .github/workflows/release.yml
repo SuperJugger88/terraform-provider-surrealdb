@@ -1,14 +1,19 @@
-# Tag `vX.Y.Z` -> signed release in the layout the OpenTofu registry ingests.
-# Secrets: GPG_PRIVATE_KEY (armored), GPG_PASSPHRASE. Publish the matching public key in the registry.
+# Tag `vX.Y.Z` (must equal Cargo.toml's version) -> signed release in the layout the OpenTofu registry ingests.
+# Run it by hand (workflow_dispatch) for a dry run: builds, signs and verifies, publishes nothing.
+# Secrets: GPG_PRIVATE_KEY (armored), GPG_PASSPHRASE. The public key must be registered with the registry.
 name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
 jobs:
   build:
     strategy:
+      fail-fast: true
       matrix:
         include:
           - { runner: macos-14,      target: aarch64-apple-darwin,      goos: darwin,  goarch: arm64, zig: false }
@@ -19,8 +24,23 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.target }}" }
+      - name: version
+        id: ver
+        run: |
+          cargo_v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v=${GITHUB_REF_NAME#v}
+            [ "$v" = "$cargo_v" ] || { echo "tag $v != Cargo.toml version $cargo_v"; exit 1; }
+          else
+            v=0.0.0-dev
+          fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100", targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.target }}" }
       - if: matrix.zig
         uses: mlugg/setup-zig@v2
         with: { version: 0.14.1 }
@@ -29,19 +49,28 @@ jobs:
         with: { tool: cargo-zigbuild }
       - run: cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }}
       - name: package
+        env:
+          V: ${{ steps.ver.outputs.v }}
         run: |
-          v=${GITHUB_REF_NAME#v}
           ext=""; [ "${{ matrix.goos }}" = windows ] && ext=".exe"
-          bin="terraform-provider-surrealdb_v$v$ext"
+          bin="terraform-provider-surrealdb_v$V$ext"
           cp "target/${{ matrix.target }}/release/terraform-provider-surrealdb$ext" "$bin"
-          zip "terraform-provider-surrealdb_${v}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "$bin"
+          # smoke test: the binary this runner can execute must start and render the docs
+          if [ "${{ matrix.target }}" = x86_64-unknown-linux-gnu ] || [ "${{ matrix.target }}" = aarch64-apple-darwin ]; then
+            "./$bin" --docs "$RUNNER_TEMP/docs-smoke"
+            test -f "$RUNNER_TEMP/docs-smoke/index.md"
+          fi
+          zip "terraform-provider-surrealdb_${V}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "$bin"
       - uses: actions/upload-artifact@v4
         with:
           name: zip-${{ matrix.goos }}-${{ matrix.goarch }}
           path: "*.zip"
+
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -51,12 +80,21 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          v=${GITHUB_REF_NAME#v}
+          v=$(ls dist/terraform-provider-surrealdb_*_linux_amd64.zip | sed -E 's/.*surrealdb_(.*)_linux_amd64.zip/\1/')
           cp terraform-registry-manifest.json "dist/terraform-provider-surrealdb_${v}_manifest.json"
           cd dist
+          [ "$(ls -1 *.zip | wc -l)" -eq 5 ] || { echo "expected 5 zips"; ls; exit 1; }
           sha256sum -- * > "terraform-provider-surrealdb_${v}_SHA256SUMS"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
             --detach-sign "terraform-provider-surrealdb_${v}_SHA256SUMS"
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+          gpg --verify "terraform-provider-surrealdb_${v}_SHA256SUMS.sig" "terraform-provider-surrealdb_${v}_SHA256SUMS"
+          sha256sum --check "terraform-provider-surrealdb_${v}_SHA256SUMS"
+      - name: publish
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
+      - name: keep dry-run output
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with: { name: dry-run-dist, path: dist }

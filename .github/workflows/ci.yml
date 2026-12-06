@@ -1,24 +1,77 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "clippy, rustfmt" }
+      - uses: arduino/setup-protoc@v3 # tf-provider's build script needs protoc
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-nextest }
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo nextest run --locked
       - name: docs are up to date
-        run: cargo run -q -- --docs docs && git diff --exit-code -- docs
+        run: cargo run -q --locked -- --docs docs && git diff --exit-code -- docs
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) && ./actionlint
+
+  # Applies examples/ with OpenTofu against a live SurrealDB (scripts/e2e.sh).
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        surrealdb: [v2, v3, v4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100" }
+      - uses: Swatinem/rust-cache@v2
+      - uses: opentofu/setup-opentofu@v1
+        with: { tofu_wrapper: false }
+      - name: start SurrealDB ${{ matrix.surrealdb }}
+        run: |
+          docker run -d --name surreal -p 8000:8000 surrealdb/surrealdb:${{ matrix.surrealdb }} \
+            start --user root --pass root memory
+          for _ in $(seq 60); do curl -sf localhost:8000/health && exit 0; sleep 1; done
+          docker logs surreal; exit 1
+      - run: bash scripts/e2e.sh
+
+  # Linux arm64 and Windows must keep building; releases use the same commands.
   cross:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ github.token }}" }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100", targets: "aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu" }
       - uses: mlugg/setup-zig@v2
         with: { version: 0.14.1 }
       - uses: taiki-e/install-action@v2

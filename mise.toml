@@ -6,6 +6,7 @@ rust = { version = "1.100", targets = "x86_64-unknown-linux-gnu,aarch64-unknown-
 "cargo:cargo-zigbuild" = "latest"
 zig = "0.14"
 gitleaks = "latest"
+opentofu = "latest"
 actionlint = "latest"
 
 [tasks.fmt]
@@ -47,6 +48,10 @@ run = "cargo run -q -- --docs docs"
 [tasks.docs-check]
 description = "Fail when generated docs/ differ from a fresh render (guides/ is hand-written)"
 run = "rm -rf target/docs-check && cargo run -q -- --docs target/docs-check && diff -r -x guides target/docs-check docs"
+
+[tasks.e2e]
+description = "Apply examples/ with OpenTofu against a live SurrealDB (SURREALDB_URL, default http://localhost:8000)"
+run = "bash scripts/e2e.sh"
 
 [tasks.cross]
 description = "Cross-build linux (gnu, arm64 + amd64) and windows from any host"

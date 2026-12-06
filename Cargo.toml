@@ -1,0 +1,24 @@
+[package]
+name = "terraform-provider-surrealdb"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tf-provider = "0.2.2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+rcgen = "0.13"
+tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

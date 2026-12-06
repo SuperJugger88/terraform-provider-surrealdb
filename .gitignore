@@ -1,0 +1,7 @@
+/dist
+*.exe
+terraform-provider-surrealdb
+.terraform*
+*.tfstate*
+
+/target/

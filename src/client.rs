@@ -311,7 +311,9 @@ fn http_error(status: StatusCode, body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    };
     use std::sync::Arc;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -347,7 +349,9 @@ mod tests {
         let mut leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
         leaf.distinguished_name
             .push(DnType::CommonName, "localhost");
-        let cert = leaf.signed_by(&key, &ca, &ca_key).unwrap();
+        let cert = leaf
+            .signed_by(&key, &Issuer::new(ca_params, ca_key))
+            .unwrap();
         let server = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(

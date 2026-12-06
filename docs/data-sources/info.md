@@ -13,8 +13,9 @@ Reads `INFO FOR ROOT|NS|DB|TABLE`: the definitions that exist on the server.
 ```terraform
 data "surrealdb_info" "db" {
   level = "database"
-  # Without depends_on the read happens at plan time, before the table exists.
-  depends_on = [surrealdb_table.user]
+  # Without depends_on the read happens at plan time, before the tables exist; list every
+  # resource that creates a table so the output is the same on the first apply and on the next plan.
+  depends_on = [surrealdb_table.user, surrealdb_table.follows, surrealdb_query.seed]
 }
 
 output "tables" {

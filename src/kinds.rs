@@ -47,6 +47,7 @@ pub enum Ty {
     Str,
     Bool,
     List,
+    Int,
 }
 
 #[derive(Clone, Copy)]
@@ -354,6 +355,90 @@ const ACCESS_ATTRS: &[A] = &[
     TOKEN_DURATION,
 ];
 
+const SEQUENCE_ATTRS: &[A] = &[
+    NAME,
+    a(
+        "batch",
+        Ty::Int,
+        false,
+        "Number of values reserved per node at once.",
+    ),
+    a("start", Ty::Int, false, "First value of the sequence."),
+    a(
+        "timeout",
+        Ty::Str,
+        false,
+        "Duration after which a `nextval` call gives up, e.g. `3s`.",
+    ),
+];
+const API_ATTRS: &[A] = &[
+    a(
+        "name",
+        Ty::Str,
+        true,
+        "URL path of the endpoint, e.g. `/hello`. Changing it recreates the resource.",
+    )
+    .replaces(),
+    a(
+        "handlers",
+        Ty::Str,
+        true,
+        "Raw clauses following the path, e.g. `FOR get THEN { RETURN { status: 200, body: 'hi' }; }`.",
+    ),
+    COMMENT,
+];
+const BUCKET_ATTRS: &[A] = &[
+    NAME,
+    a(
+        "backend",
+        Ty::Str,
+        true,
+        "Storage backend, e.g. `memory`, `file:/data/bucket` or `global://`. Changing it recreates the resource.",
+    )
+    .replaces(),
+    a("readonly", Ty::Bool, false, "Render `READONLY`."),
+    PERMISSIONS,
+    COMMENT,
+];
+const CONFIG_ATTRS: &[A] = &[
+    a(
+        "tables",
+        Ty::Str,
+        false,
+        "Raw clause after `TABLES`: `AUTO`, `NONE`, `INCLUDE a, b` or `EXCLUDE a`.",
+    ),
+    a(
+        "functions",
+        Ty::Str,
+        false,
+        "Raw clause after `FUNCTIONS`: `AUTO`, `NONE`, `INCLUDE [fn::a]` or `EXCLUDE [fn::a]`.",
+    ),
+    a(
+        "introspection",
+        Ty::Str,
+        false,
+        "Raw clause after `INTROSPECTION`: `AUTO` or `NONE`.",
+    ),
+    a("depth", Ty::Int, false, "Maximum query depth."),
+    a("complexity", Ty::Int, false, "Maximum query complexity."),
+];
+const RECORD_ATTRS: &[A] = &[
+    TABLE,
+    a(
+        "key",
+        Ty::Str,
+        true,
+        "Record id within the table (always a string id). Changing it recreates the resource.",
+    )
+    .replaces(),
+    a(
+        "content",
+        Ty::Str,
+        true,
+        "SurrealQL object that is the whole record, e.g. `{ name: 'Alice', age: 30 }`.",
+    ),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Namespace,
@@ -367,9 +452,14 @@ pub enum Kind {
     Param,
     User,
     Access,
+    Sequence,
+    Api,
+    Bucket,
+    Config,
+    Record,
 }
 
-pub const ALL: [Kind; 11] = [
+pub const ALL: [Kind; 16] = [
     Kind::Namespace,
     Kind::Database,
     Kind::Table,
@@ -381,11 +471,17 @@ pub const ALL: [Kind; 11] = [
     Kind::Param,
     Kind::User,
     Kind::Access,
+    Kind::Sequence,
+    Kind::Api,
+    Kind::Bucket,
+    Kind::Config,
+    Kind::Record,
 ];
 
 pub trait StateExt {
     fn s(&self, k: &str) -> Option<&str>;
     fn b(&self, k: &str) -> Option<bool>;
+    fn n(&self, k: &str) -> Option<i64>;
     fn l(&self, k: &str) -> Vec<&str>;
     fn is_unknown(&self, k: &str) -> bool;
     fn is_null(&self, k: &str) -> bool;
@@ -401,6 +497,12 @@ impl StateExt for State {
     fn b(&self, k: &str) -> Option<bool> {
         match self.get(k) {
             Some(ValueAny::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+    fn n(&self, k: &str) -> Option<i64> {
+        match self.get(k) {
+            Some(ValueAny::Number(n)) => Some(*n),
             _ => None,
         }
     }
@@ -492,6 +594,15 @@ fn fn_name(st: &State) -> Result<&str, String> {
     }
 }
 
+/// `` `table`:`key` ``: a record id with both parts escaped.
+fn record_ref(st: &State) -> Result<String, String> {
+    Ok(format!(
+        "{}:{}",
+        ident(need(st, "table")?),
+        ident(need(st, "key")?)
+    ))
+}
+
 fn param_name(st: &State) -> Result<&str, String> {
     let n = need(st, "name")?;
     let n = n.strip_prefix('$').unwrap_or(n);
@@ -516,6 +627,11 @@ impl Kind {
             Kind::Param => "param",
             Kind::User => "user",
             Kind::Access => "access",
+            Kind::Sequence => "sequence",
+            Kind::Api => "api",
+            Kind::Bucket => "bucket",
+            Kind::Config => "config",
+            Kind::Record => "record",
         }
     }
 
@@ -532,6 +648,11 @@ impl Kind {
             Kind::Param => "PARAM",
             Kind::User => "USER",
             Kind::Access => "ACCESS",
+            Kind::Sequence => "SEQUENCE",
+            Kind::Api => "API",
+            Kind::Bucket => "BUCKET",
+            Kind::Config => "CONFIG",
+            Kind::Record => "RECORD",
         }
     }
 
@@ -542,7 +663,10 @@ impl Kind {
             }
             Kind::Database => "Manages a database (`DEFINE DATABASE`) inside a namespace.",
             Kind::Table => "Manages a table (`DEFINE TABLE`).",
-            Kind::Field => "Manages a field (`DEFINE FIELD`).",
+            Kind::Field => {
+                "Manages a field (`DEFINE FIELD`). On SurrealDB 4, changing a field of a SCHEMAFULL table that already has rows is rejected \
+                 unless the new definition accepts every previous value; for such migrations (`MIGRATE EXISTING ROWS`) use `surrealdb_query`."
+            }
             Kind::Index => "Manages an index (`DEFINE INDEX`).",
             Kind::Event => "Manages an event (`DEFINE EVENT`).",
             Kind::Analyzer => "Manages a full-text analyzer (`DEFINE ANALYZER`).",
@@ -553,6 +677,19 @@ impl Kind {
             }
             Kind::Access => {
                 "Manages an access method (`DEFINE ACCESS`) at root, namespace or database level."
+            }
+            Kind::Sequence => {
+                "Manages a sequence (`DEFINE SEQUENCE`). Requires SurrealDB 3.0 or newer."
+            }
+            Kind::Api => "Manages an API endpoint (`DEFINE API`). Requires SurrealDB 3.0 or newer.",
+            Kind::Bucket => {
+                "Manages a file bucket (`DEFINE BUCKET`). Requires SurrealDB 4.0, or 3.x with `--allow-experimental files`."
+            }
+            Kind::Config => {
+                "Manages the database GraphQL configuration (`DEFINE CONFIG GRAPHQL`); one per database. Destroying it needs SurrealDB 3.0 or newer."
+            }
+            Kind::Record => {
+                "Manages one record (`CREATE`/`UPSERT ... CONTENT`) so that seed data can live in the configuration. `definition` holds the stored record as JSON, so changes made outside of OpenTofu are reverted on the next apply."
             }
         }
     }
@@ -570,6 +707,11 @@ impl Kind {
             Kind::Param => PARAM_ATTRS,
             Kind::User => USER_ATTRS,
             Kind::Access => ACCESS_ATTRS,
+            Kind::Sequence => SEQUENCE_ATTRS,
+            Kind::Api => API_ATTRS,
+            Kind::Bucket => BUCKET_ATTRS,
+            Kind::Config => CONFIG_ATTRS,
+            Kind::Record => RECORD_ATTRS,
         }
     }
 
@@ -577,6 +719,8 @@ impl Kind {
     fn id_attrs(self) -> &'static [&'static str] {
         match self {
             Kind::Field | Kind::Index | Kind::Event => &["table", "name"],
+            Kind::Record => &["table", "key"],
+            Kind::Config => &[],
             _ => &["name"],
         }
     }
@@ -657,6 +801,7 @@ impl Kind {
                 Ty::Str => AttributeType::String,
                 Ty::Bool => AttributeType::Bool,
                 Ty::List => AttributeType::List(Box::new(AttributeType::String)),
+                Ty::Int => AttributeType::Number,
             };
             let c = if at.required {
                 AttributeConstraint::Required
@@ -839,6 +984,14 @@ impl Kind {
 
     /// The `DEFINE` statement. `overwrite` renders `OVERWRITE` (used on update).
     pub fn render(self, st: &State, overwrite: bool) -> Result<String, String> {
+        if self == Kind::Record {
+            let verb = if overwrite { "UPSERT" } else { "CREATE" };
+            return Ok(format!(
+                "{verb} {} CONTENT {}",
+                record_ref(st)?,
+                need(st, "content")?
+            ));
+        }
         let mut q = format!("DEFINE {}", self.keyword());
         if overwrite {
             q.push_str(" OVERWRITE");
@@ -1018,14 +1171,61 @@ impl Kind {
                 opt_raw(&mut q, "AUTHENTICATE", st.s("authenticate"));
                 duration(&mut q, st);
             }
+            Kind::Sequence => {
+                q.push(' ');
+                q.push_str(&ident(need(st, "name")?));
+                for (kw, key) in [("BATCH", "batch"), ("START", "start")] {
+                    if let Some(n) = st.n(key) {
+                        q.push_str(&format!(" {kw} {n}"));
+                    }
+                }
+                opt_raw(&mut q, "TIMEOUT", st.s("timeout"));
+            }
+            Kind::Api => {
+                q.push(' ');
+                q.push_str(&lit(need(st, "name")?));
+                q.push(' ');
+                q.push_str(need(st, "handlers")?);
+                opt_lit(&mut q, "COMMENT", st.s("comment"));
+            }
+            Kind::Bucket => {
+                q.push(' ');
+                q.push_str(&ident(need(st, "name")?));
+                opt_lit(&mut q, "BACKEND", Some(need(st, "backend")?));
+                if st.b("readonly") == Some(true) {
+                    q.push_str(" READONLY");
+                }
+                opt_raw(&mut q, "PERMISSIONS", st.s("permissions"));
+                opt_lit(&mut q, "COMMENT", st.s("comment"));
+            }
+            Kind::Config => {
+                q.push_str(" GRAPHQL");
+                opt_raw(&mut q, "TABLES", st.s("tables"));
+                opt_raw(&mut q, "FUNCTIONS", st.s("functions"));
+                opt_raw(&mut q, "INTROSPECTION", st.s("introspection"));
+                for (kw, key) in [("DEPTH", "depth"), ("COMPLEXITY", "complexity")] {
+                    if let Some(n) = st.n(key) {
+                        q.push_str(&format!(" {kw} {n}"));
+                    }
+                }
+            }
+            Kind::Record => unreachable!("handled above"),
         }
         Ok(q)
     }
 
     pub fn remove(self, st: &State) -> Result<String, String> {
+        if self == Kind::Record {
+            return Ok(format!("DELETE {}", record_ref(st)?));
+        }
         let mut q = format!("REMOVE {} IF EXISTS", self.keyword());
         match self {
-            Kind::Namespace | Kind::Database | Kind::Table | Kind::Analyzer => {
+            Kind::Namespace
+            | Kind::Database
+            | Kind::Table
+            | Kind::Analyzer
+            | Kind::Sequence
+            | Kind::Bucket => {
                 q.push(' ');
                 q.push_str(&ident(need(st, "name")?));
             }
@@ -1058,6 +1258,12 @@ impl Kind {
                 q.push_str(" ON ");
                 q.push_str(sc.keyword());
             }
+            Kind::Api => {
+                q.push(' ');
+                q.push_str(&lit(need(st, "name")?));
+            }
+            Kind::Config => q.push_str(" GRAPHQL"),
+            Kind::Record => unreachable!("handled above"),
         }
         Ok(q)
     }
@@ -1065,6 +1271,17 @@ impl Kind {
     /// `(INFO statement, section, key)`: the definition is
     /// `INFO FOR ...` -> `section` -> `key`.
     pub fn lookup(self, st: &State) -> Result<(String, &'static str, String), String> {
+        match self {
+            Kind::Config => return Ok(("INFO FOR DB".into(), "configs", "GraphQL".into())),
+            Kind::Record => {
+                return Ok((
+                    format!("SELECT * FROM {}", record_ref(st)?),
+                    "",
+                    String::new(),
+                ));
+            }
+            _ => {}
+        }
         let name = need(st, "name")?;
         let table_info =
             |st: &State| Ok::<_, String>(format!("INFO FOR TABLE {}", ident(need(st, "table")?)));
@@ -1078,6 +1295,10 @@ impl Kind {
             Kind::Analyzer => ("INFO FOR DB".into(), "analyzers", name.into()),
             Kind::Function => ("INFO FOR DB".into(), "functions", fn_name(st)?.into()),
             Kind::Param => ("INFO FOR DB".into(), "params", param_name(st)?.into()),
+            Kind::Sequence => ("INFO FOR DB".into(), "sequences", name.into()),
+            Kind::Api => ("INFO FOR DB".into(), "apis", name.into()),
+            Kind::Bucket => ("INFO FOR DB".into(), "buckets", name.into()),
+            Kind::Config | Kind::Record => unreachable!("handled above"),
             Kind::User | Kind::Access => {
                 let sc = self
                     .scope(st)
@@ -1254,6 +1475,73 @@ mod tests {
 
         let u = Kind::User.import_state("root/admin").unwrap();
         assert_eq!(Kind::User.id(&u).as_deref(), Some("root/admin"));
+    }
+
+    #[test]
+    fn sequence_api_bucket_config_render() {
+        let seq = st(&[
+            ("name", s("invoice")),
+            ("batch", ValueAny::Number(100)),
+            ("start", ValueAny::Number(7)),
+            ("timeout", s("3s")),
+        ]);
+        assert_eq!(
+            Kind::Sequence.render(&seq, true).unwrap(),
+            "DEFINE SEQUENCE OVERWRITE `invoice` BATCH 100 START 7 TIMEOUT 3s"
+        );
+        let api = st(&[
+            ("name", s("/it's")),
+            ("handlers", s("FOR get THEN { RETURN { status: 200 } }")),
+        ]);
+        assert_eq!(
+            Kind::Api.render(&api, false).unwrap(),
+            "DEFINE API '/it\\'s' FOR get THEN { RETURN { status: 200 } }"
+        );
+        assert_eq!(
+            Kind::Api.remove(&api).unwrap(),
+            "REMOVE API IF EXISTS '/it\\'s'"
+        );
+        let bucket = st(&[
+            ("name", s("files")),
+            ("backend", s("memory")),
+            ("readonly", ValueAny::Bool(true)),
+            ("permissions", s("FULL")),
+        ]);
+        assert_eq!(
+            Kind::Bucket.render(&bucket, false).unwrap(),
+            "DEFINE BUCKET `files` BACKEND 'memory' READONLY PERMISSIONS FULL"
+        );
+        let cfg = st(&[("tables", s("AUTO")), ("depth", ValueAny::Number(5))]);
+        assert_eq!(
+            Kind::Config.render(&cfg, true).unwrap(),
+            "DEFINE CONFIG OVERWRITE GRAPHQL TABLES AUTO DEPTH 5"
+        );
+        assert_eq!(
+            Kind::Config.remove(&cfg).unwrap(),
+            "REMOVE CONFIG IF EXISTS GRAPHQL"
+        );
+    }
+
+    #[test]
+    fn record_statements_escape_table_and_key() {
+        let r = st(&[
+            ("table", s("us`er")),
+            ("key", s("a b")),
+            ("content", s("{ n: 1 }")),
+        ]);
+        assert_eq!(
+            Kind::Record.render(&r, false).unwrap(),
+            "CREATE `us\\`er`:`a b` CONTENT { n: 1 }"
+        );
+        assert_eq!(
+            Kind::Record.render(&r, true).unwrap(),
+            "UPSERT `us\\`er`:`a b` CONTENT { n: 1 }"
+        );
+        assert_eq!(Kind::Record.remove(&r).unwrap(), "DELETE `us\\`er`:`a b`");
+        assert_eq!(
+            Kind::Record.import_state("ns/db/user/alice").unwrap()["key"],
+            s("alice")
+        );
     }
 
     #[test]

@@ -93,7 +93,10 @@ jobs:
           sha256sum --check "terraform-provider-surrealdb_${v}_SHA256SUMS"
       - name: publish
         if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+        # draft -> upload -> publish: works with "immutable releases", which lock assets once published
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --draft
+          gh release edit "$GITHUB_REF_NAME" --draft=false
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: keep dry-run output
         if: github.ref_type != 'tag'

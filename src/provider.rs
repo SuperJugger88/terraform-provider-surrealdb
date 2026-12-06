@@ -17,7 +17,7 @@ use crate::{
     client::{AuthLevel, Client, Config as ClientConfig},
     definition::DefResource,
     kinds,
-    query::{QueryDataSource, QueryResource},
+    query::{InfoDataSource, QueryDataSource, QueryResource},
 };
 
 /// A provider-level default that may not be known yet at plan time.
@@ -367,6 +367,10 @@ impl Provider for SurrealProvider {
         m.insert(
             "query".into(),
             Box::new(QueryDataSource::new(self.shared.clone())),
+        );
+        m.insert(
+            "info".into(),
+            Box::new(InfoDataSource::new(self.shared.clone())),
         );
         Some(m)
     }

@@ -51,7 +51,7 @@ description = "Fail when generated docs/ differ from a fresh render (guides/ is 
 run = "rm -rf target/docs-check && cargo run -q -- --docs target/docs-check && diff -r -x guides target/docs-check docs"
 
 [tasks.e2e]
-description = "Apply examples/ with OpenTofu against a live SurrealDB (SURREALDB_URL, default http://localhost:8000)"
+description = "Apply examples/ with OpenTofu against a live SurrealDB, and check TLS/headers through Caddy (needs tofu, docker; SURREALDB_URL, default http://localhost:8000)"
 run = "cargo test --test e2e -- --ignored --nocapture"
 
 [tasks.cross]

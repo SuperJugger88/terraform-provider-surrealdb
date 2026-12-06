@@ -1,6 +1,9 @@
 //! End-to-end: applies every file in `examples/` with OpenTofu against a live SurrealDB, then checks
 //! idempotency, drift repair, out-of-band deletion, import and destroy.
 //!
+//! A second test puts a real reverse proxy (Caddy in docker, internal CA, requires a header) in
+//! front of the server and checks `ca_cert` and `extra_headers` end to end.
+//!
 //! Needs `tofu` on PATH and a server, so it is `#[ignore]`d: `cargo test --test e2e -- --ignored`.
 //! Env: `SURREALDB_URL` (default http://localhost:8000), `SURREALDB_USERNAME` / `SURREALDB_PASSWORD` (root/root).
 
@@ -8,8 +11,13 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
+
+/// Examples that need a newer server than the oldest one CI tests: (file stem, minimum major version).
+/// `bucket` needs 4 because on 3.x it sits behind an experimental flag.
+const MIN_MAJOR: &[(&str, u32)] = &[("sequence", 3), ("api", 3), ("config", 3), ("bucket", 4)];
 
 struct Server {
     url: String,
@@ -44,6 +52,25 @@ impl Server {
         panic!("SurrealDB at {} did not become ready", self.url);
     }
 
+    /// Major version from `/version`, e.g. `surrealdb-4.0.2` -> 4.
+    async fn major(&self) -> u32 {
+        let v = self
+            .http
+            .get(format!("{}/version", self.url))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        v.trim()
+            .trim_start_matches("surrealdb-")
+            .split('.')
+            .next()
+            .and_then(|m| m.parse().ok())
+            .unwrap_or_else(|| panic!("unexpected /version: {v}"))
+    }
+
     async fn sql(&self, query: &str) -> String {
         let r = self
             .http
@@ -64,7 +91,13 @@ struct Work(PathBuf);
 
 impl Work {
     fn new() -> Self {
-        let dir = env::temp_dir().join(format!("surrealdb-e2e-{}", std::process::id()));
+        // Tests of one binary run in parallel threads, so the pid alone is not unique.
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = env::temp_dir().join(format!(
+            "surrealdb-e2e-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -106,14 +139,19 @@ impl Drop for Work {
     }
 }
 
-fn copy_examples(work: &Path) {
+fn copy_examples(work: &Path, major: u32) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    for entry in fs::read_dir(root.join("resources")).unwrap() {
-        let p = entry.unwrap().path();
-        let name = p.file_name().unwrap().to_string_lossy().into_owned();
-        fs::copy(&p, work.join(format!("r_{name}"))).unwrap();
+    for (dir, prefix) in [("resources", "r"), ("data-sources", "d")] {
+        for entry in fs::read_dir(root.join(dir)).unwrap() {
+            let p = entry.unwrap().path();
+            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+            if let Some((_, min)) = MIN_MAJOR.iter().find(|(n, min)| *n == stem && major < *min) {
+                eprintln!("skip example {stem}: needs SurrealDB {min}+");
+                continue;
+            }
+            fs::copy(&p, work.join(format!("{prefix}_{stem}.tf"))).unwrap();
+        }
     }
-    fs::copy(root.join("data-sources/query.tf"), work.join("d_query.tf")).unwrap();
 }
 
 #[tokio::test]
@@ -157,12 +195,13 @@ provider "surrealdb" {{
         ),
     )
     .unwrap();
-    copy_examples(&work.0);
+    copy_examples(&work.0, db.major().await);
 
     work.ok(&["apply", "-auto-approve"]);
     work.expect_plan(0, "second plan has no changes");
 
-    db.sql("USE NS app DB main; DEFINE FIELD OVERWRITE email ON user TYPE option<string>;")
+    // Same accepted values, so SurrealDB 4 lets the repair overwrite it on a table that has rows.
+    db.sql("USE NS app DB main; DEFINE FIELD OVERWRITE email ON user TYPE string ASSERT string::len($value) > 3 COMMENT 'manual';")
         .await;
     work.expect_plan(2, "out-of-band field change is detected");
     work.ok(&["apply", "-auto-approve"]);
@@ -173,6 +212,12 @@ provider "surrealdb" {{
     work.expect_plan(2, "out-of-band index removal is detected");
     work.ok(&["apply", "-auto-approve"]);
     work.expect_plan(0, "index is recreated");
+
+    db.sql("USE NS app DB main; UPDATE user:admin SET email = 'other@example.com';")
+        .await;
+    work.expect_plan(2, "out-of-band record change is detected");
+    work.ok(&["apply", "-auto-approve"]);
+    work.expect_plan(0, "record drift is repaired");
 
     work.ok(&["state", "rm", "surrealdb_index.email"]);
     work.ok(&[
@@ -190,4 +235,140 @@ provider "surrealdb" {{
             .contains("DEFINE NAMESPACE app"),
         "namespace `app` still exists after destroy"
     );
+}
+
+/// Caddy with its internal CA in front of SurrealDB; refuses requests without `X-Api-Key: s3cret`.
+struct Proxy(String);
+
+impl Proxy {
+    fn start(upstream_port: &str, port: u16) -> (Self, String) {
+        let name = format!("surrealdb-e2e-proxy-{}", std::process::id());
+        let docker = |args: &[&str]| {
+            Command::new("docker")
+                .args(args)
+                .output()
+                .expect("`docker` not found on PATH")
+        };
+        let caddyfile = format!(
+            "{{\n  auto_https disable_redirects\n}}\nhttps://localhost:{port} {{\n  tls internal\n  @anon not header X-Api-Key s3cret\n  respond @anon 401\n  reverse_proxy host.docker.internal:{upstream_port}\n}}\n"
+        );
+        let out = docker(&[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--add-host=host.docker.internal:host-gateway",
+            "-p",
+            &format!("{port}:{port}"),
+            "-e",
+            &format!("CADDYFILE={caddyfile}"),
+            "caddy:2",
+            "sh",
+            "-c",
+            "printf '%b' \"$CADDYFILE\" > /tmp/Caddyfile && caddy run --config /tmp/Caddyfile --adapter caddyfile",
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let proxy = Self(name.clone());
+        // Caddy writes its root CA on first start.
+        for _ in 0..30 {
+            let ca = docker(&[
+                "exec",
+                &name,
+                "cat",
+                "/data/caddy/pki/authorities/local/root.crt",
+            ]);
+            if ca.status.success() {
+                return (proxy, String::from_utf8(ca.stdout).unwrap());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        panic!("Caddy did not produce a root CA");
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs `tofu`, docker and a running SurrealDB (SURREALDB_URL)"]
+async fn tls_proxy_needs_ca_cert_and_extra_headers() {
+    let db = Server::from_env();
+    db.wait_ready().await;
+    let upstream_port = db
+        .url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    let (_proxy, ca) = Proxy::start(&upstream_port, 18443);
+
+    let work = Work::new();
+    let provider_dir = Path::new(env!("CARGO_BIN_EXE_terraform-provider-surrealdb"))
+        .parent()
+        .unwrap();
+    fs::write(
+        work.0.join("tofurc"),
+        format!(
+            "provider_installation {{\n  dev_overrides {{ \"SuperJugger88/surrealdb\" = \"{}\" }}\n  direct {{}}\n}}\n",
+            provider_dir.display()
+        ),
+    )
+    .unwrap();
+    fs::write(work.0.join("ca.pem"), ca).unwrap();
+    let config = |extra: &str| {
+        format!(
+            r#"terraform {{
+  required_providers {{
+    surrealdb = {{ source = "SuperJugger88/surrealdb" }}
+  }}
+}}
+provider "surrealdb" {{
+  endpoint = "https://localhost:18443"
+  username = "{}"
+  password = "{}"
+  retries  = 0
+{extra}
+}}
+resource "surrealdb_namespace" "proxied" {{
+  name = "proxied"
+}}
+"#,
+            db.user, db.pass
+        )
+    };
+    let with_header = r#"  ca_cert  = file("ca.pem")
+  extra_headers = { "X-Api-Key" = "s3cret" }"#;
+    let tf = work.0.join("main.tf");
+
+    // Trusted CA but no header: the proxy answers 401.
+    fs::write(&tf, config("  ca_cert = file(\"ca.pem\")")).unwrap();
+    let (rc, log) = work.tofu(&["apply", "-auto-approve"]);
+    assert_ne!(rc, 0, "apply without the header must fail:\n{log}");
+    assert!(log.contains("401"), "expected the proxy's 401:\n{log}");
+
+    // Header but the proxy's CA is unknown: TLS verification fails.
+    fs::write(
+        &tf,
+        config("  extra_headers = { \"X-Api-Key\" = \"s3cret\" }"),
+    )
+    .unwrap();
+    let (rc, log) = work.tofu(&["apply", "-auto-approve"]);
+    assert_ne!(rc, 0, "apply without ca_cert must fail:\n{log}");
+
+    fs::write(&tf, config(with_header)).unwrap();
+    work.ok(&["apply", "-auto-approve"]);
+    assert!(
+        db.sql("INFO FOR ROOT;")
+            .await
+            .contains("DEFINE NAMESPACE proxied")
+    );
+    work.ok(&["destroy", "-auto-approve"]);
 }
